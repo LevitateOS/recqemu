@@ -98,13 +98,13 @@ sudo chcon -t virt_content_t -- /absolute/path/to/product.iso
 This changes the host file's VM-content label and preserves its bytes and
 checksum. Keep SELinux enforcing and Recipe's private publications private.
 Writable guest disks and firmware state remain owned by the operator's
-session-libvirt workflow. The ISO example was exercised by the PRD15 product
-checks; its source-bound receipt is in the superproject's contribution queue.
+session-libvirt workflow.
 
 ## Consumers
 
-- `xtask` - `cargo xtask run`
-- `install-tests` - the scenarios
+- `xtask`: `cargo xtask run`
+- `install-tests`: the scenarios (`install`, `other-root` and the rest boot A/B
+  installs through it)
 
 ## License
 
