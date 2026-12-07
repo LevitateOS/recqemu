@@ -26,6 +26,7 @@ let spec = DomainSpec {
     uefi_code: recqemu::find_ovmf()?,
     uefi_vars: UefiVars::Fresh { template: recqemu::find_ovmf_vars()?, path: vars_path },
     disk: Some(disk),                 // virtio, qcow2 or raw (detected)
+    extra_disks: vec![],              // more virtio disks (vdb, vdc, ...), never booted
     boot_iso: Some(iso),              // booted first: a CD and a read-only disk
     extra_cdroms: vec![],             // CDs that are not booted
     ssh_forward: Some(port),          // 127.0.0.1:port -> guest 22 (passt)

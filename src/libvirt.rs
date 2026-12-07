@@ -59,6 +59,8 @@ pub struct DomainSpec {
     pub uefi_vars: UefiVars,
     /// The writable system disk, booted second when an ISO is attached.
     pub disk: Option<PathBuf>,
+    /// More writable disks, never booted: `vdb`, `vdc`, ... in order.
+    pub extra_disks: Vec<PathBuf>,
     /// An ISO booted first, as a CD.
     pub boot_iso: Option<PathBuf>,
     /// Images attached as CDs that are not booted.
@@ -147,6 +149,14 @@ impl DomainSpec {
             let _ = writeln!(x, "      <source file='{}'/>", esc_path(disk));
             let _ = writeln!(x, "      <target dev='vda' bus='virtio'/>");
             let _ = writeln!(x, "      <boot order='{boot_order}'/>");
+            let _ = writeln!(x, "    </disk>");
+        }
+        for (index, disk) in self.extra_disks.iter().enumerate() {
+            let dev = format!("vd{}", (b'b' + index as u8) as char);
+            let _ = writeln!(x, "    <disk type='file' device='disk'>");
+            let _ = writeln!(x, "      <driver name='qemu' type='{}'/>", disk_image_format(disk)?);
+            let _ = writeln!(x, "      <source file='{}'/>", esc_path(disk));
+            let _ = writeln!(x, "      <target dev='{dev}' bus='virtio'/>");
             let _ = writeln!(x, "    </disk>");
         }
 
