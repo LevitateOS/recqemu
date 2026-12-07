@@ -187,7 +187,10 @@ impl DomainSpec {
             }
         }
         let _ = writeln!(x, "    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'/>");
-        let _ = writeln!(x, "    <video><model type='virtio'/></video>");
+        // The scenarios' screenshots and the install screen's 240x67 console
+        // assume 1920x1080; the live media no longer force a mode
+        // (`video=`), so the VM's display asks for it instead.
+        let _ = writeln!(x, "    <video><model type='virtio'><resolution x='1920' y='1080'/></model></video>");
         let _ = writeln!(x, "  </devices>");
         let _ = writeln!(x, "</domain>");
         Ok(x)
@@ -289,6 +292,46 @@ impl Domain {
         Ok(())
     }
 
+    /// Press one chord on the VM's keyboard, the way a person does: every key of
+    /// `keys` (Linux key names, `KEY_ENTER`, `KEY_LEFTSHIFT`, `KEY_A`, ...) held
+    /// together, then released (`virsh send-key --codeset linux`).
+    pub fn send_keys(&self, keys: &[&str]) -> Result<()> {
+        anyhow::ensure!(!keys.is_empty(), "send_keys needs at least one key");
+        let mut args = vec!["send-key", self.name.as_str(), "--codeset", "linux"];
+        args.extend_from_slice(keys);
+        // The keys may spell a password: an error names "a key", never which one.
+        run_virsh(URI, &args, &format!("send-key {} (a key)", self.name)).map(|_| ())
+    }
+
+    /// Type `text` on the VM's keyboard, one chord per character (US layout,
+    /// shift for capitals and the shifted punctuation). A character no key
+    /// types is an error before anything is pressed.
+    pub fn type_text(&self, text: &str) -> Result<()> {
+        let chords = text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                key_chord(c).with_context(|| {
+                    format!("no key of the US layout types a character of the text (character {})", i + 1)
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for chord in chords {
+            let keys: Vec<&str> = chord.iter().map(String::as_str).collect();
+            self.send_keys(&keys)?;
+        }
+        Ok(())
+    }
+
+    /// Save the VM's screen as a PNG at `path` (`virsh screenshot`).
+    pub fn screenshot(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating '{}'", parent.display()))?;
+        }
+        let file = path.to_string_lossy();
+        virsh(URI, &["screenshot", &self.name, &file, "--screen", "0"]).map(|_| ())
+    }
+
     /// Let go of the domain without stopping it: it keeps running (for
     /// Cockpit) until the guest powers off or someone destroys it.
     pub fn keep_running(mut self) {
@@ -310,13 +353,39 @@ impl Drop for Domain {
     }
 }
 
+/// The Linux key names that type `c` on a US keyboard: the key, with
+/// `KEY_LEFTSHIFT` first when it needs shift.
+fn key_chord(c: char) -> Option<Vec<String>> {
+    const PLAIN: &[(char, &str)] = &[
+        (' ', "KEY_SPACE"), ('\n', "KEY_ENTER"), ('\t', "KEY_TAB"), ('-', "KEY_MINUS"), ('=', "KEY_EQUAL"),
+        ('[', "KEY_LEFTBRACE"), (']', "KEY_RIGHTBRACE"), (';', "KEY_SEMICOLON"), ('\'', "KEY_APOSTROPHE"),
+        ('`', "KEY_GRAVE"), ('\\', "KEY_BACKSLASH"), (',', "KEY_COMMA"), ('.', "KEY_DOT"), ('/', "KEY_SLASH"),
+    ];
+    const SHIFTED: &[(char, &str)] = &[
+        ('_', "KEY_MINUS"), ('+', "KEY_EQUAL"), ('{', "KEY_LEFTBRACE"), ('}', "KEY_RIGHTBRACE"),
+        (':', "KEY_SEMICOLON"), ('"', "KEY_APOSTROPHE"), ('~', "KEY_GRAVE"), ('|', "KEY_BACKSLASH"),
+        ('<', "KEY_COMMA"), ('>', "KEY_DOT"), ('?', "KEY_SLASH"), ('!', "KEY_1"), ('@', "KEY_2"),
+        ('#', "KEY_3"), ('$', "KEY_4"), ('%', "KEY_5"), ('^', "KEY_6"), ('&', "KEY_7"), ('*', "KEY_8"),
+        ('(', "KEY_9"), (')', "KEY_0"),
+    ];
+    let shift = || "KEY_LEFTSHIFT".to_string();
+    if c.is_ascii_lowercase() || c.is_ascii_digit() {
+        return Some(vec![format!("KEY_{}", c.to_ascii_uppercase())]);
+    }
+    if c.is_ascii_uppercase() {
+        return Some(vec![shift(), format!("KEY_{c}")]);
+    }
+    if let Some((_, key)) = PLAIN.iter().find(|(k, _)| *k == c) {
+        return Some(vec![key.to_string()]);
+    }
+    SHIFTED.iter().find(|(k, _)| *k == c).map(|(_, key)| vec![shift(), key.to_string()])
+}
+
 /// Whether domain `name` exists on [`URI`]; an error when libvirt cannot say.
 fn domain_exists(name: &str) -> Result<bool> {
-    let out = Command::new("virsh")
-        .args(["-c", URI, "domstate", name])
-        .stdin(Stdio::null())
-        .output()
-        .context("running virsh (is libvirt installed?)")?;
+    let mut command = Command::new("virsh");
+    command.args(["-c", URI, "domstate", name]);
+    let out = output_within(command, VIRSH_TIMEOUT, &format!("virsh domstate {name}"))?;
     if out.status.success() {
         return Ok(true);
     }
@@ -336,22 +405,63 @@ fn remove_if_present(path: &Path) -> Result<()> {
     }
 }
 
+/// How long one `virsh` call may take before it is stopped and counts as failed.
+pub const VIRSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Run `virsh -c uri args...` and return its output.
 pub fn virsh(uri: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new("virsh")
-        .arg("-c")
-        .arg(uri)
-        .args(args)
-        .output()
-        .context("running virsh (is libvirt installed?)")?;
+    run_virsh(uri, args, &args.join(" "))
+}
+
+/// [`virsh`], with `shown` in place of the arguments in its errors.
+fn run_virsh(uri: &str, args: &[&str], shown: &str) -> Result<String> {
+    let mut command = Command::new("virsh");
+    command.arg("-c").arg(uri).args(args);
+    let out = output_within(command, VIRSH_TIMEOUT, &format!("virsh {shown}"))?;
     if !out.status.success() {
-        bail!(
-            "virsh {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("virsh {shown} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run `command` (stdin closed) and collect its output, killing it after `timeout`.
+fn output_within(mut command: Command, timeout: std::time::Duration, what: &str) -> Result<std::process::Output> {
+    use std::io::Read;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {what} (is libvirt installed?)"))?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().with_context(|| format!("waiting for {what}"))? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{what} did not finish within {}s and was stopped; is libvirtd answering?", timeout.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_reader.join().unwrap_or_default(),
+        stderr: err_reader.join().unwrap_or_default(),
+    })
 }
 
 /// Per-user runtime directory for sockets, serial transcripts and temporary

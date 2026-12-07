@@ -49,6 +49,15 @@ guest reboot ends the domain and the caller starts the next boot.
 (`cargo xtask run`), and `Domain::keep_running` leaves a domain running after
 its handle is dropped.
 
+The VM's keyboard and screen, for the scenarios that act like a person at it
+(the `session` scenario types its login at the login screen):
+
+```rust
+domain.send_keys(&["KEY_ENTER"])?;              // one chord: the keys held together (virsh send-key --codeset linux)
+domain.type_text("scenario-test-only")?;        // one chord per character, US layout, shift where needed
+domain.screenshot(Path::new("greeter.png"))?;   // the screen as a PNG (virsh screenshot)
+```
+
 ### Utilities
 
 ```rust
@@ -67,14 +76,20 @@ CODE/VARS pairs in `OVMF_FILES` in `src/lib.rs`.
 ## Serial test protocol
 
 `serial::protocol` and `guest/serial-test.sh` are the two sides of it: the
-guest script (installed as a profile.d script by the live overlays) turns echo
+guest script (installed as a profile.d script by a test medium's test tree;
+release media never carry it) turns echo
 off on the serial console, empties the prompt and prints `SHELL_READY_MARKER`;
 `Console::exec` (the `Guest` interface, which `recshuttle::Remote` also
 implements; a command that runs out of time is `Outcome::TimedOut`, and its
 late output is drained before the next one) wraps each command in unique
 `printf`-printed markers and reads
 its exit status, and `Console::login` drives getty and confirms the shell
-with a marker probe.
+with a marker probe. The markers work with echo on, so `exec` also drives a
+plain shell without the guest script: `Console::wait_shell` waits for an
+autologin shell with the same probe (the release media scenario uses it).
+
+Domains get a 1920x1080 virtio display (`<resolution>`): the live media force
+no display mode, and the scenarios' screenshots assume that size.
 
 ## Requirements
 

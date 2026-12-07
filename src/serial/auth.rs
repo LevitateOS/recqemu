@@ -73,3 +73,32 @@ impl Console {
         )
     }
 }
+
+impl Console {
+    /// Wait until a shell that logged itself in (an autologin console) runs
+    /// commands: type a probe whenever the console has been quiet for a
+    /// second, until its marker appears. Echo may be on; the echoed probe
+    /// never contains the marker.
+    pub fn wait_shell(&mut self, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        let mut quiet_since = Instant::now();
+        self.send(&login_probe())?;
+        while Instant::now() < deadline {
+            if quiet_since.elapsed() >= Duration::from_secs(1) {
+                self.send(&login_probe())?;
+                quiet_since = Instant::now();
+            }
+            let Some(line) = self.recv_line(Duration::from_millis(200))? else {
+                continue;
+            };
+            quiet_since = Instant::now();
+            if line.contains(&login_ok_marker()) {
+                return Ok(());
+            }
+        }
+        bail!(
+            "no shell took commands on the serial console within {timeout:?}\n\nLast output:\n{}",
+            self.tail()
+        )
+    }
+}
