@@ -32,6 +32,7 @@ let spec = DomainSpec {
     ssh_forward: Some(port),          // 127.0.0.1:port -> guest 22 (passt)
     serial: SerialTarget::Socket(socket.clone()),
     serial_log: log,                  // every serial line, appended
+    suspend_to_mem: false,            // S3 suspend-to-RAM for the guest (the suspend-lock scenario sets it)
 };
 let domain = Domain::create_paused(&spec)?;   // paused: no output is missed
 let mut console = Console::connect(&socket, Duration::from_secs(20))?;

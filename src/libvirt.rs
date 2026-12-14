@@ -70,6 +70,10 @@ pub struct DomainSpec {
     pub serial: SerialTarget,
     /// Everything the serial port prints, appended here.
     pub serial_log: PathBuf,
+    /// Advertise S3 suspend-to-RAM to the guest (`<pm><suspend-to-mem
+    /// enabled='yes'/></pm>`). Off unless a scenario suspends the domain: it
+    /// changes what the guest may do.
+    pub suspend_to_mem: bool,
 }
 
 impl DomainSpec {
@@ -111,6 +115,9 @@ impl DomainSpec {
         }
         let _ = writeln!(x, "  </os>");
         let _ = writeln!(x, "  <features><acpi/><apic/><smm state='on'/></features>");
+        if self.suspend_to_mem {
+            let _ = writeln!(x, "  <pm><suspend-to-mem enabled='yes'/></pm>");
+        }
         if kvm_available() {
             let _ = writeln!(x, "  <cpu mode='host-passthrough'/>");
         }
