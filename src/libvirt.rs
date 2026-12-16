@@ -45,6 +45,35 @@ pub enum UefiVars {
     Fresh { template: PathBuf, path: PathBuf },
 }
 
+/// How the host handles the writable disks' flushes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiskCache {
+    /// libvirt's own default: a flush by the guest is passed on to the host's
+    /// disk (`fsync`). Right for a VM a person keeps.
+    #[default]
+    Default,
+    /// `cache='unsafe'`, for disks that are thrown away after the run. A
+    /// flush by the guest only reaches the host's page cache, so a guest that
+    /// flushes a lot does not stall the host's disk (an NVMe stalled up to 30 s
+    /// and tests timed out). QEMU still writes its qcow2 metadata and the
+    /// guest's data to the page cache when the guest flushes; only the
+    /// host-side `fsync` is skipped. Killing QEMU or the guest therefore loses
+    /// nothing the guest wrote or flushed, and the host's page cache serves a
+    /// later `qemu-img` or a next boot of the same file. Only a crash or power
+    /// cut of the host can damage the disk, and then the run is lost anyway.
+    Throwaway,
+}
+
+impl DiskCache {
+    /// The `<driver>` attributes after `name='qemu'` for an image of `format`.
+    fn driver_attrs(self, format: &str) -> String {
+        match self {
+            DiskCache::Default => format!("type='{format}'"),
+            DiskCache::Throwaway => format!("type='{format}' cache='unsafe'"),
+        }
+    }
+}
+
 /// What a scenario VM consists of.
 #[derive(Clone, Debug)]
 pub struct DomainSpec {
@@ -61,6 +90,9 @@ pub struct DomainSpec {
     pub disk: Option<PathBuf>,
     /// More writable disks, never booted: `vdb`, `vdc`, ... in order.
     pub extra_disks: Vec<PathBuf>,
+    /// How flushes to `disk` and `extra_disks` reach the host. The read-only
+    /// media are not affected.
+    pub disk_cache: DiskCache,
     /// An ISO booted first, as a CD.
     pub boot_iso: Option<PathBuf>,
     /// Images attached as CDs that are not booted.
@@ -152,7 +184,11 @@ impl DomainSpec {
         }
         if let Some(disk) = &self.disk {
             let _ = writeln!(x, "    <disk type='file' device='disk'>");
-            let _ = writeln!(x, "      <driver name='qemu' type='{}'/>", disk_image_format(disk)?);
+            let _ = writeln!(
+                x,
+                "      <driver name='qemu' {}/>",
+                self.disk_cache.driver_attrs(disk_image_format(disk)?)
+            );
             let _ = writeln!(x, "      <source file='{}'/>", esc_path(disk));
             let _ = writeln!(x, "      <target dev='vda' bus='virtio'/>");
             let _ = writeln!(x, "      <boot order='{boot_order}'/>");
@@ -161,7 +197,11 @@ impl DomainSpec {
         for (index, disk) in self.extra_disks.iter().enumerate() {
             let dev = format!("vd{}", (b'b' + index as u8) as char);
             let _ = writeln!(x, "    <disk type='file' device='disk'>");
-            let _ = writeln!(x, "      <driver name='qemu' type='{}'/>", disk_image_format(disk)?);
+            let _ = writeln!(
+                x,
+                "      <driver name='qemu' {}/>",
+                self.disk_cache.driver_attrs(disk_image_format(disk)?)
+            );
             let _ = writeln!(x, "      <source file='{}'/>", esc_path(disk));
             let _ = writeln!(x, "      <target dev='{dev}' bus='virtio'/>");
             let _ = writeln!(x, "    </disk>");

@@ -15,7 +15,7 @@ Unix file permissions and the host's SELinux policy both govern image access.
 ## Usage
 
 ```rust
-use recqemu::libvirt::{Domain, DomainSpec, SerialTarget, UefiVars};
+use recqemu::libvirt::{DiskCache, Domain, DomainSpec, SerialTarget, UefiVars};
 use recqemu::serial::Console;
 
 let spec = DomainSpec {
@@ -27,6 +27,7 @@ let spec = DomainSpec {
     uefi_vars: UefiVars::Fresh { template: recqemu::find_ovmf_vars()?, path: vars_path },
     disk: Some(disk),                 // virtio, qcow2 or raw (detected)
     extra_disks: vec![],              // more virtio disks (vdb, vdc, ...), never booted
+    disk_cache: DiskCache::Default,   // Throwaway: cache='unsafe' for disks thrown away after the run
     boot_iso: Some(iso),              // booted first: a CD and a read-only disk
     extra_cdroms: vec![],             // CDs that are not booted
     ssh_forward: Some(port),          // 127.0.0.1:port -> guest 22 (passt)
