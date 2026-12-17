@@ -119,6 +119,8 @@ const PARTIAL_LINE_DELAY: Duration = Duration::from_millis(100);
 /// output has been quiet for [`PARTIAL_LINE_DELAY`].
 fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<String>) {
     let mut pending: Vec<u8> = Vec::new();
+    // Bytes at the start of `pending` known to hold no newline.
+    let mut searched = 0usize;
     loop {
         let closed = match chunks.recv_timeout(PARTIAL_LINE_DELAY) {
             Ok(chunk) => {
@@ -138,17 +140,22 @@ fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<String>) {
                 return;
             }
         };
-        while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+        // A long line arriving in small pieces must not be searched from its start each time.
+        while let Some(offset) = pending[searched..].iter().position(|b| *b == b'\n') {
+            let end = searched + offset;
             let line: Vec<u8> = pending.drain(..=end).collect();
+            searched = 0;
             if lines.send(line_text(&line[..end])).is_err() {
                 return;
             }
         }
+        searched = pending.len();
         if closed && !pending.is_empty() {
             if lines.send(line_text(&pending)).is_err() {
                 return;
             }
             pending.clear();
+            searched = 0;
         }
     }
 }
