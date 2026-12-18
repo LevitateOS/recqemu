@@ -366,9 +366,16 @@ impl Domain {
         if chords.is_empty() {
             return Ok(());
         }
-        if chords.len() == 1 {
-            let keys: Vec<&str> = chords[0].iter().map(String::as_str).collect();
-            return self.send_keys(&keys);
+        let unsafe_name = self
+            .name
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | ';'));
+        if chords.len() == 1 || unsafe_name {
+            for chord in chords {
+                let keys: Vec<&str> = chord.iter().map(String::as_str).collect();
+                self.send_keys(&keys)?;
+            }
+            return Ok(());
         }
         // Batch up to 32 chords into a single `virsh` invocation using `;`-separated
         // subcommands, avoiding one libvirt connection + fork/exec per character.
