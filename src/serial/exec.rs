@@ -53,11 +53,17 @@ impl Guest for Console {
                 collecting = true;
                 continue;
             }
-            if let Some((_, status)) = trimmed.split_once(&markers.done) {
+            if let Some((before, status)) = clean.split_once(&markers.done) {
+                // A command whose last line has no newline leaves it on the
+                // same line as the done marker; keep it in the output.
+                if collecting && !before.is_empty() {
+                    output.push_str(before);
+                    output.push('\n');
+                }
+                let status = status.trim();
                 let code = status
-                    .trim()
                     .parse()
-                    .with_context(|| format!("the guest printed an unreadable exit status '{}'", status.trim()))?;
+                    .with_context(|| format!("the guest printed an unreadable exit status '{status}'"))?;
                 return Ok(Outcome::Exited {
                     code,
                     output,
