@@ -363,9 +363,32 @@ impl Domain {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        for chord in chords {
-            let keys: Vec<&str> = chord.iter().map(String::as_str).collect();
-            self.send_keys(&keys)?;
+        if chords.is_empty() {
+            return Ok(());
+        }
+        if chords.len() == 1 {
+            let keys: Vec<&str> = chords[0].iter().map(String::as_str).collect();
+            return self.send_keys(&keys);
+        }
+        // Batch up to 32 chords into a single `virsh` invocation using `;`-separated
+        // subcommands, avoiding one libvirt connection + fork/exec per character.
+        for batch in chords.chunks(32) {
+            let script = batch
+                .iter()
+                .map(|chord| {
+                    format!(
+                        "send-key {} --codeset linux {}",
+                        self.name,
+                        chord.join(" ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            run_virsh(
+                URI,
+                &[script.as_str()],
+                &format!("send-key {} (text batch)", self.name),
+            )?;
         }
         Ok(())
     }
