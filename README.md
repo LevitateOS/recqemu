@@ -27,7 +27,7 @@ let spec = DomainSpec {
     ssh_forward: Some(port),          // 127.0.0.1:port -> guest 22 (passt)
     serial: SerialTarget::Socket(socket.clone()),
     serial_log: log,                  // every serial line, appended
-    suspend_to_mem: false,            // S3 suspend-to-RAM for the guest
+    suspend_to_mem: false,            // S3 suspend-to-RAM, with a screen that survives it
 };
 let domain = Domain::create_paused(&spec)?;   // paused: no output is missed
 let mut console = Console::connect(&socket, Duration::from_secs(20))?;
@@ -37,9 +37,10 @@ domain.resume()?;
 // A running domain of the same name is an error, never killed.
 ```
 
-Each domain has the memory and CPUs its spec gives (KVM when `/dev/kvm` exists, else TCG), a
+Each domain has the memory and CPUs its spec gives (KVM when `/dev/kvm` exists, else TCG
+with every CPU feature it can emulate), a
 q35 machine with UEFI (OVMF), user networking through passt, a VNC display on
-127.0.0.1 for Cockpit, and `on_reboot`/`on_poweroff` set to destroy, so a
+127.0.0.1 for Cockpit, a port for the QEMU guest agent, and `on_reboot`/`on_poweroff` set to destroy, so a
 guest reboot ends the domain and the caller starts the next boot.
 `SerialTarget::Pty` instead gives a pty for `virsh console`
 (`cargo xtask run`), and `Domain::keep_running` leaves a domain running after
@@ -82,10 +83,13 @@ late output is drained before the next one) wraps each command in unique
 its exit status, and `Console::login` drives getty and confirms the shell
 with a marker probe. The markers work with echo on, so `exec` also drives a
 plain shell without the guest script: `Console::wait_shell` waits for an
-autologin shell with the same probe.
+autologin shell with the same probe. `exec` reads whole lines, however the
+output pauses inside one; `recv_line` and the waits for prompts also see a
+line that has not ended.
 
 Domains get a 1920x1080 virtio display (`<resolution>`), so a guest that sets no
-display mode of its own gives screenshots of that size.
+display mode of its own gives screenshots of that size. With `suspend_to_mem`
+the screen is a virtio-gpu-pci of the same size that is not reset across S3.
 
 ## Requirements
 

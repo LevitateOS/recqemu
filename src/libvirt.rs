@@ -103,7 +103,8 @@ pub struct DomainSpec {
     /// Everything the serial port prints, appended here.
     pub serial_log: PathBuf,
     /// Advertise S3 suspend-to-RAM to the guest (`<pm><suspend-to-mem
-    /// enabled='yes'/></pm>`). Off unless a scenario suspends the domain: it
+    /// enabled='yes'/></pm>`), with a screen that survives it
+    /// ([`SUSPEND_SCREEN`]). Off unless a scenario suspends the domain: it
     /// changes what the guest may do.
     pub suspend_to_mem: bool,
 }
@@ -120,7 +121,13 @@ impl DomainSpec {
     /// The libvirt domain XML.
     pub fn xml(&self) -> Result<String> {
         let mut x = String::new();
-        let _ = writeln!(x, "<domain type='{}'>", if kvm_available() { "kvm" } else { "qemu" });
+        // QEMU's XML namespace, for [`SUSPEND_SCREEN`].
+        let namespace = if self.suspend_to_mem {
+            " xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'"
+        } else {
+            ""
+        };
+        let _ = writeln!(x, "<domain type='{}'{namespace}>", if kvm_available() { "kvm" } else { "qemu" });
         let _ = writeln!(x, "  <name>{}</name>", esc(&self.name));
         let _ = writeln!(x, "  <title>{}</title>", esc(&self.title));
         let _ = writeln!(x, "  <memory unit='MiB'>{}</memory>", self.memory_mib);
@@ -152,6 +159,9 @@ impl DomainSpec {
         }
         if kvm_available() {
             let _ = writeln!(x, "  <cpu mode='host-passthrough'/>");
+        } else {
+            // TCG's default CPU lacks instructions that Rocky's glibc needs.
+            let _ = writeln!(x, "  <cpu mode='maximum'/>");
         }
         // A guest reboot ends the domain; the caller starts the next boot.
         let _ = writeln!(x, "  <on_poweroff>destroy</on_poweroff>");
@@ -233,16 +243,41 @@ impl DomainSpec {
                 let _ = writeln!(x, "    </serial>");
             }
         }
+        // The guest agent's port (recguest answers on it).
+        let _ = writeln!(x, "    <channel type='unix'>");
+        let _ = writeln!(x, "      <target type='virtio' name='org.qemu.guest_agent.0'/>");
+        let _ = writeln!(x, "    </channel>");
         let _ = writeln!(x, "    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'/>");
         // The scenarios' screenshots and the install screen's 240x67 console
         // assume 1920x1080; the live media no longer force a mode
         // (`video=`), so the VM's display asks for it instead.
-        let _ = writeln!(x, "    <video><model type='virtio'><resolution x='1920' y='1080'/></model></video>");
+        if self.suspend_to_mem {
+            let _ = writeln!(x, "    <video><model type='none'/></video>");
+        } else {
+            let _ = writeln!(x, "    <video><model type='virtio'><resolution x='1920' y='1080'/></model></video>");
+        }
         let _ = writeln!(x, "  </devices>");
+        if self.suspend_to_mem {
+            x.push_str(SUSPEND_SCREEN);
+        }
         let _ = writeln!(x, "</domain>");
         Ok(x)
     }
 }
+
+/// The screen of a domain that suspends: QEMU's default virtio-vga is
+/// conventional PCI, which S3 soft-resets, and Xorg then hangs after the wake.
+/// A virtio-gpu-pci on a PCIe root port can be told not to reset. The port's
+/// id, chassis and number stay clear of those libvirt gives its own ports.
+const SUSPEND_SCREEN: &str = r#"  <qemu:commandline>
+    <qemu:arg value='-vga'/>
+    <qemu:arg value='none'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='pcie-root-port,id=screen-port,bus=pcie.0,addr=0x10,port=31,chassis=31'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='virtio-gpu-pci,bus=screen-port,id=video0,xres=1920,yres=1080,x-pcie-pm-no-soft-reset=on'/>
+  </qemu:commandline>
+"#;
 
 /// A running transient domain; dropping it destroys the domain.
 pub struct Domain {
@@ -504,7 +539,10 @@ fn run_virsh(uri: &str, args: &[&str], shown: &str) -> Result<String> {
 /// Run `command` (stdin closed) and collect its output, killing it after `timeout`.
 fn output_within(mut command: Command, timeout: std::time::Duration, what: &str) -> Result<std::process::Output> {
     use std::io::Read;
+    // Callers read virsh's words ("Domain not found", "Persistent: yes"),
+    // which it translates to the host's language otherwise.
     let mut child = command
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

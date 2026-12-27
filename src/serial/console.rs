@@ -14,7 +14,10 @@ pub(crate) const CONTEXT_LINES: usize = 30;
 /// Console controller for a guest's serial port.
 pub struct Console {
     writer: Box<dyn Write + Send>,
-    rx: Receiver<String>,
+    /// Pieces of output, each with whether it ends its line.
+    rx: Receiver<(String, bool)>,
+    /// The start of a line whose end has not arrived (see `recv_whole_line`).
+    pub(super) unfinished: String,
     /// Every line received, for diagnostics.
     transcript: Vec<String>,
     /// Why reading the serial port stopped, when it was an error, not EOF.
@@ -70,6 +73,7 @@ impl Console {
         Self {
             writer: Box::new(input),
             rx,
+            unfinished: String::new(),
             transcript: Vec::new(),
             read_error,
             pending_done: None,
@@ -77,12 +81,29 @@ impl Console {
     }
 
     /// The next line within `timeout` (`None` on timeout); every line goes
-    /// into the transcript. Fails when QEMU's output closed.
+    /// into the transcript. A line whose output paused comes in pieces, so
+    /// that a prompt, which has no newline, is seen. Fails when QEMU's output
+    /// closed.
     pub fn recv_line(&mut self, timeout: Duration) -> Result<Option<String>> {
+        Ok(self.recv_piece(timeout)?.map(|(piece, _)| piece))
+    }
+
+    /// The next line once its newline has arrived, its pieces joined; `None`
+    /// when the next piece does not arrive within `timeout` or does not end
+    /// the line (what arrived stays in `unfinished`).
+    pub(super) fn recv_whole_line(&mut self, timeout: Duration) -> Result<Option<String>> {
+        let Some((piece, ends_line)) = self.recv_piece(timeout)? else {
+            return Ok(None);
+        };
+        self.unfinished.push_str(&piece);
+        Ok(ends_line.then(|| std::mem::take(&mut self.unfinished)))
+    }
+
+    fn recv_piece(&mut self, timeout: Duration) -> Result<Option<(String, bool)>> {
         match self.rx.recv_timeout(timeout) {
-            Ok(line) => {
-                self.transcript.push(line.clone());
-                Ok(Some(line))
+            Ok((piece, ends_line)) => {
+                self.transcript.push(piece.clone());
+                Ok(Some((piece, ends_line)))
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => {
@@ -117,7 +138,7 @@ const PARTIAL_LINE_DELAY: Duration = Duration::from_millis(100);
 
 /// Turn raw output into lines; a trailing partial line is delivered once the
 /// output has been quiet for [`PARTIAL_LINE_DELAY`].
-fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<String>) {
+fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<(String, bool)>) {
     let mut pending: Vec<u8> = Vec::new();
     // Bytes at the start of `pending` known to hold no newline.
     let mut searched = 0usize;
@@ -135,7 +156,7 @@ fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<String>) {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if !pending.is_empty() {
-                    let _ = lines.send(line_text(&pending));
+                    let _ = lines.send((line_text(&pending), false));
                 }
                 return;
             }
@@ -145,13 +166,13 @@ fn assemble_lines(chunks: Receiver<Vec<u8>>, lines: Sender<String>) {
             let end = searched + offset;
             let line: Vec<u8> = pending.drain(..=end).collect();
             searched = 0;
-            if lines.send(line_text(&line[..end])).is_err() {
+            if lines.send((line_text(&line[..end]), true)).is_err() {
                 return;
             }
         }
         searched = pending.len();
         if closed && !pending.is_empty() {
-            if lines.send(line_text(&pending)).is_err() {
+            if lines.send((line_text(&pending), false)).is_err() {
                 return;
             }
             pending.clear();

@@ -21,7 +21,7 @@ impl Console {
         };
         let started = Instant::now();
         while started.elapsed() < budget {
-            if let Some(line) = self.recv_line(Duration::from_millis(100))? {
+            if let Some(line) = self.recv_whole_line(Duration::from_millis(100))? {
                 if strip_ansi_codes(&line).contains(&done) {
                     return Ok(());
                 }
@@ -37,13 +37,14 @@ impl Guest for Console {
     fn exec(&mut self, command: &str, budget: Duration) -> Result<Outcome> {
         self.drain_pending(budget)?;
         let markers = CommandMarkers::new();
+        self.unfinished.clear();
         self.send(&markers.wrap(command))?;
 
         let started = Instant::now();
         let mut output = String::new();
         let mut collecting = false;
         while started.elapsed() < budget {
-            let Some(line) = self.recv_line(Duration::from_millis(100))? else {
+            let Some(line) = self.recv_whole_line(Duration::from_millis(100))? else {
                 continue;
             };
             let clean = strip_ansi_codes(&line);
@@ -76,6 +77,10 @@ impl Guest for Console {
             }
         }
         self.pending_done = Some(markers.done);
+        // Kept, not taken: the next call's drain reads the rest of the line.
+        if collecting {
+            output.push_str(&strip_ansi_codes(&self.unfinished));
+        }
         Ok(Outcome::TimedOut { partial: output })
     }
 

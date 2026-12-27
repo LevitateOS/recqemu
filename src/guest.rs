@@ -10,8 +10,9 @@ use std::time::Duration;
 /// How a command ended.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// It exited with `code`. `output` is what it printed (on SSH, stdout
-    /// only; `stderr` apart); ANSI escapes are stripped.
+    /// It exited with `code`. `output` is what it printed: on SSH stdout
+    /// only, as the guest sent it (`stderr` apart); on the serial console
+    /// ANSI escapes are stripped.
     Exited { code: i32, output: String, stderr: String },
     /// It was still running when its budget ran out.
     TimedOut { partial: String },

@@ -20,31 +20,8 @@ impl Console {
     /// pattern or when the console stays silent for `stall_timeout` (boot may
     /// take as long as it keeps printing).
     pub fn wait_for_boot(&mut self, stall_timeout: Duration, patterns: &BootPatterns<'_>) -> Result<()> {
-        self.wait_boot(stall_timeout, patterns, false)
-    }
-
-    /// [`Self::wait_for_boot`] for a boot whose first lines, the kernel's
-    /// banner among them, were read already: after a disk passphrase, say.
-    pub fn wait_for_rest_of_boot(&mut self, stall_timeout: Duration, patterns: &BootPatterns<'_>) -> Result<()> {
-        self.wait_boot(stall_timeout, patterns, true)
-    }
-
-    fn wait_boot(
-        &mut self,
-        stall_timeout: Duration,
-        patterns: &BootPatterns<'_>,
-        mut kernel_started: bool,
-    ) -> Result<()> {
         let mut last_output = Instant::now();
-        let mut last_nudge = Instant::now();
         loop {
-            // Once the kernel runs (not at the firmware or boot menu), nudge
-            // the console: getty prompts on a headless serial console appear
-            // only after input, and an empty line is harmless to a shell.
-            if kernel_started && last_nudge.elapsed() >= Duration::from_secs(3) {
-                self.send("\n")?;
-                last_nudge = Instant::now();
-            }
             if last_output.elapsed() > stall_timeout {
                 bail!(
                     "BOOT STALLED: no console output for {} seconds\n\nLast output:\n{}",
@@ -57,7 +34,6 @@ impl Console {
             };
             last_output = Instant::now();
             let line = strip_ansi_codes(&line);
-            kernel_started |= line.contains("Linux version");
             let found = |list: &[String]| list.iter().find(|p| line.contains(p.as_str())).cloned();
             if let Some(pattern) = found(patterns.fatal) {
                 bail!("Boot failed: {pattern}\n\nContext:\n{}", self.tail());
