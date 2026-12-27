@@ -1,16 +1,10 @@
 # recqemu
 
-Scenario VMs as libvirt domains, and the serial console that drives them.
+Start a virtual machine from Rust and work in it like a person would: read its serial console, log in, run commands, press keys and take screenshots.
 
-Every VM the scenarios and `cargo xtask run` boot is a transient libvirt
-domain on the user's session (`qemu:///session`, `libvirt::URI`),
-so it can be watched and managed in Cockpit (Virtual Machines, user session)
-or with `virsh -c qemu:///session list`. libvirt runs QEMU as the user.
-Unix file permissions and the host's SELinux policy both govern image access.
+LevitateOS uses it to boot and install its operating systems in virtual machines. Each machine is a temporary libvirt domain in your own user session (`qemu:///session`), so no root is needed, and you can watch it in Cockpit (Virtual Machines, user session) or with `virsh -c qemu:///session list`. libvirt runs QEMU as your user. The machine is gone when your program drops it, unless you choose to keep it running.
 
-## Status
-
-**Beta.** Library only (no CLI).
+recqemu is a library; there is no command-line program. To run commands in a guest over SSH, see [recshuttle](https://github.com/LevitateOS/recshuttle).
 
 ## Usage
 
@@ -33,7 +27,7 @@ let spec = DomainSpec {
     ssh_forward: Some(port),          // 127.0.0.1:port -> guest 22 (passt)
     serial: SerialTarget::Socket(socket.clone()),
     serial_log: log,                  // every serial line, appended
-    suspend_to_mem: false,            // S3 suspend-to-RAM for the guest (the suspend-lock scenario sets it)
+    suspend_to_mem: false,            // S3 suspend-to-RAM for the guest
 };
 let domain = Domain::create_paused(&spec)?;   // paused: no output is missed
 let mut console = Console::connect(&socket, Duration::from_secs(20))?;
@@ -51,8 +45,8 @@ guest reboot ends the domain and the caller starts the next boot.
 (`cargo xtask run`), and `Domain::keep_running` leaves a domain running after
 its handle is dropped.
 
-The VM's keyboard and screen, for the scenarios that act like a person at it
-(the `session` scenario types its login at the login screen):
+The VM's keyboard and screen, to act like a person at it (for example, to type
+a password at the login screen):
 
 ```rust
 domain.send_keys(&["KEY_ENTER"])?;              // one chord: the keys held together (virsh send-key --codeset linux)
@@ -88,10 +82,10 @@ late output is drained before the next one) wraps each command in unique
 its exit status, and `Console::login` drives getty and confirms the shell
 with a marker probe. The markers work with echo on, so `exec` also drives a
 plain shell without the guest script: `Console::wait_shell` waits for an
-autologin shell with the same probe (the release media scenario uses it).
+autologin shell with the same probe.
 
-Domains get a 1920x1080 virtio display (`<resolution>`): the live media force
-no display mode, and the scenarios' screenshots assume that size.
+Domains get a 1920x1080 virtio display (`<resolution>`), so a guest that sets no
+display mode of its own gives screenshots of that size.
 
 ## Requirements
 
@@ -102,28 +96,28 @@ no display mode, and the scenarios' screenshots assume that size.
 - qemu-img (for `create_disk` and `create_overlay`)
 - Cockpit with `cockpit-machines`, to manage the VMs in a browser (optional)
 
-`cargo xtask doctor` checks these.
+In the LevitateOS workspace, `cargo xtask doctor` checks all of these but Cockpit.
 
-On an enforcing SELinux host, read-only VM inputs must have a type sVirt can
-read. A root-built ISO can retain `user_home_t` even though it is mode 0644;
-the user-session QEMU then reports permission denied. Prepare each new public
-ISO as its owner, for example:
+### An ISO that cannot be opened on Fedora or RHEL
+
+SELinux decides, next to the file permissions, which files a virtual machine may read. When QEMU reports "permission denied" for an ISO that everybody may read, give the file the label for virtual machine images:
 
 ```sh
 sudo chcon -t virt_content_t -- /absolute/path/to/product.iso
 ```
 
-This changes the host file's VM-content label and preserves its bytes and
-checksum. Keep SELinux enforcing and Recipe's private publications private.
-Writable guest disks and firmware state remain owned by the operator's
-session-libvirt workflow.
+This changes only the label, not the file's contents.
 
-## Consumers
+## Building
 
-- `xtask`: `cargo xtask run`
-- `install-tests`: the scenarios (`install`, `other-root` and the rest boot A/B
-  installs through it)
+recqemu is built inside the LevitateOS repository, with the crates it shares (Linux x86_64, Rust 1.93 or newer):
+
+```sh
+git clone --recurse-submodules https://github.com/LevitateOS/LevitateOS.git
+cd LevitateOS
+cargo build --release -p recqemu
+```
 
 ## License
 
-MIT OR Apache-2.0
+MIT OR Apache-2.0, at your choice: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE).

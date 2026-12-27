@@ -5,7 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "QEMU command builder and utilities for Linux VM testing"
+description = "Start virtual machines through libvirt and drive them over their serial console, keyboard and screen"
+repository = "https://github.com/LevitateOS/recqemu"
 
 [dependencies]
 anyhow = { workspace = true }
