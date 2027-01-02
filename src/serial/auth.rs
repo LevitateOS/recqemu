@@ -63,7 +63,7 @@ impl Console {
                     self.send(&format!("{password}\n"))?;
                     state = State::Shell;
                 }
-                State::Shell if line.contains(&login_ok_marker()) => return Ok(()),
+                State::Shell if strip_ansi_codes(&line).contains(&login_ok_marker()) => return Ok(()),
                 _ => {}
             }
         }
@@ -92,7 +92,7 @@ impl Console {
                 continue;
             };
             quiet_since = Instant::now();
-            if line.contains(&login_ok_marker()) {
+            if strip_ansi_codes(&line).contains(&login_ok_marker()) {
                 return Ok(());
             }
         }

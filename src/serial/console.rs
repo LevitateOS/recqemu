@@ -1,6 +1,7 @@
 //! The serial console of a guest: lines in, text out, with a transcript.
 
 use anyhow::{bail, Context, Result};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// How many transcript lines an error shows.
 pub(crate) const CONTEXT_LINES: usize = 30;
+/// Maximum transcript bytes retained in memory.
+const MAX_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Console controller for a guest's serial port.
 pub struct Console {
@@ -18,8 +21,9 @@ pub struct Console {
     rx: Receiver<(String, bool)>,
     /// The start of a line whose end has not arrived (see `recv_whole_line`).
     pub(super) unfinished: String,
-    /// Every line received, for diagnostics.
-    transcript: Vec<String>,
+    /// Recent lines received, bounded by [`MAX_TRANSCRIPT_BYTES`], for diagnostics.
+    transcript: VecDeque<String>,
+    transcript_bytes: usize,
     /// Why reading the serial port stopped, when it was an error, not EOF.
     read_error: Arc<Mutex<Option<String>>>,
     /// The done marker of a command that ran out of time (see `exec`).
@@ -74,7 +78,8 @@ impl Console {
             writer: Box::new(input),
             rx,
             unfinished: String::new(),
-            transcript: Vec::new(),
+            transcript: VecDeque::new(),
+            transcript_bytes: 0,
             read_error,
             pending_done: None,
         }
@@ -102,7 +107,13 @@ impl Console {
     fn recv_piece(&mut self, timeout: Duration) -> Result<Option<(String, bool)>> {
         match self.rx.recv_timeout(timeout) {
             Ok((piece, ends_line)) => {
-                self.transcript.push(piece.clone());
+                self.transcript_bytes = self.transcript_bytes.saturating_add(piece.len());
+                self.transcript.push_back(piece.clone());
+                while self.transcript_bytes > MAX_TRANSCRIPT_BYTES && self.transcript.len() > CONTEXT_LINES {
+                    if let Some(old) = self.transcript.pop_front() {
+                        self.transcript_bytes = self.transcript_bytes.saturating_sub(old.len());
+                    }
+                }
                 Ok(Some((piece, ends_line)))
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
@@ -128,7 +139,12 @@ impl Console {
     /// The last [`CONTEXT_LINES`] lines received.
     pub(crate) fn tail(&self) -> String {
         let start = self.transcript.len().saturating_sub(CONTEXT_LINES);
-        self.transcript[start..].join("\n")
+        self.transcript
+            .iter()
+            .skip(start)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

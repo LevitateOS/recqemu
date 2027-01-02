@@ -346,7 +346,7 @@ impl Domain {
     }
 
     pub fn resume(&self) -> Result<()> {
-        virsh(URI, &["resume", &self.name]).map(|_| ())
+        virsh(URI, &["resume", "--", &self.name]).map(|_| ())
     }
 
     /// The domain still exists (running or paused).
@@ -369,7 +369,7 @@ impl Domain {
     /// Stop the domain now.
     pub fn destroy(&self) -> Result<()> {
         if self.is_running()? {
-            virsh(URI, &["destroy", &self.name])?;
+            virsh(URI, &["destroy", "--", &self.name])?;
         }
         Ok(())
     }
@@ -404,7 +404,7 @@ impl Domain {
         let unsafe_name = self
             .name
             .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | ';'));
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '\\'));
         if chords.len() == 1 || unsafe_name {
             for chord in chords {
                 let keys: Vec<&str> = chord.iter().map(String::as_str).collect();
@@ -496,7 +496,7 @@ fn key_chord(c: char) -> Option<Vec<String>> {
 /// Whether domain `name` exists on [`URI`]; an error when libvirt cannot say.
 fn domain_exists(name: &str) -> Result<bool> {
     let mut command = Command::new("virsh");
-    command.args(["-c", URI, "domstate", name]);
+    command.args(["-c", URI, "domstate", "--", name]);
     let out = output_within(command, VIRSH_TIMEOUT, &format!("virsh domstate {name}"))?;
     if out.status.success() {
         return Ok(true);
@@ -591,7 +591,11 @@ pub fn runtime_dir() -> PathBuf {
 /// Whether VMs run under KVM; without `/dev/kvm` libvirt runs them under
 /// TCG emulation, several times slower.
 pub fn kvm_available() -> bool {
-    Path::new("/dev/kvm").exists()
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok()
 }
 
 fn esc(text: &str) -> String {

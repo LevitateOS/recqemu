@@ -17,15 +17,24 @@ pub struct BootPatterns<'a> {
 
 impl Console {
     /// Wait for boot until a success pattern appears, failing on a fatal
-    /// pattern or when the console stays silent for `stall_timeout` (boot may
-    /// take as long as it keeps printing).
+    /// pattern, when the console stays silent for `stall_timeout`, or when
+    /// overall boot time exceeds `max(stall_timeout * 5, 10m)`.
     pub fn wait_for_boot(&mut self, stall_timeout: Duration, patterns: &BootPatterns<'_>) -> Result<()> {
+        let started = Instant::now();
+        let overall_timeout = (stall_timeout * 5).max(Duration::from_secs(600));
         let mut last_output = Instant::now();
         loop {
             if last_output.elapsed() > stall_timeout {
                 bail!(
                     "BOOT STALLED: no console output for {} seconds\n\nLast output:\n{}",
                     stall_timeout.as_secs(),
+                    self.tail()
+                );
+            }
+            if started.elapsed() > overall_timeout {
+                bail!(
+                    "BOOT TIMED OUT: exceeded {} seconds overall\n\nLast output:\n{}",
+                    overall_timeout.as_secs(),
                     self.tail()
                 );
             }
